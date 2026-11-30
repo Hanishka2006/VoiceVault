@@ -8,19 +8,24 @@ def render_transactions(tx_df: pd.DataFrame):
     st.markdown("## 💳 Transactions Ledger")
     st.caption("Search, filter, and inspect itemized digital receipts across all Indian payment rails.")
 
+    if tx_df.empty:
+        st.info("No transactions in your ledger yet. Go to **Import Statements** in the sidebar to upload a bank PDF or stream live SMS alerts.")
+        return
+
     # Search & Filter Controls
     f1, f2, f3, f4 = st.columns([2, 1.2, 1.3, 1.5])
     with f1:
         search_q = st.text_input("Search Merchant, UPI Ref, or Note", placeholder="e.g., Swiggy, Netflix, 499, UPI...")
     with f2:
-        categories = ["All"] + sorted(tx_df["category"].unique().tolist())
+        categories = ["All"] + sorted(tx_df["category"].dropna().unique().tolist())
         sel_cat = st.selectbox("Category", categories)
     with f3:
-        methods = ["All"] + sorted(tx_df["payment_method"].unique().tolist())
+        methods = ["All"] + sorted(tx_df["payment_method"].dropna().unique().tolist())
         sel_method = st.selectbox("Payment Method", methods)
     with f4:
-        min_dt = pd.to_datetime(tx_df["tx_date"]).min().date()
-        max_dt = pd.to_datetime(tx_df["tx_date"]).max().date()
+        valid_dates = pd.to_datetime(tx_df["tx_date"], errors="coerce").dropna()
+        min_dt = valid_dates.min().date()
+        max_dt = valid_dates.max().date()
         date_range = st.date_input("Date Range", value=(min_dt, max_dt), min_value=min_dt, max_value=max_dt)
 
     # Apply Filters
