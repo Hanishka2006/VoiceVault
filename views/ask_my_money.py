@@ -1,15 +1,26 @@
 import io
 import os
 import tempfile
-import pyttsx3
 import speech_recognition as sr
 import streamlit as st
 from utils.voice_engine import answer_financial_query
 
+try:
+    import pyttsx3
+    HAS_PYTTSX3 = True
+except ImportError:
+    HAS_PYTTSX3 = False
+
+try:
+    from gtts import gTTS
+    HAS_GTTS = True
+except ImportError:
+    HAS_GTTS = False
+
 LANG_CODES = {
-    "English": "en-IN",
-    "Hindi": "hi-IN",
-    "Telugu": "te-IN",
+    "English": ("en-IN", "en"),
+    "Hindi": ("hi-IN", "hi"),
+    "Telugu": ("te-IN", "te"),
 }
 
 
@@ -20,10 +31,10 @@ def transcribe_wav_bytes(audio_bytes: bytes, stt_lang: str) -> str:
     return recognizer.recognize_google(audio_data, language=stt_lang)
 
 
-def generate_pyttsx3_wav(text: str, rate: int = 175) -> bytes:
+def generate_tts_audio(text: str, tts_lang: str, rate: int = 175) -> tuple[bytes, str]:
     """
-    Synthesizes speech offline using Windows SAPI5 via pyttsx3,
-    writes to a temporary WAV file, and returns raw bytes for browser playback.
+    Uses offline pyttsx3 (WAV) on Windows when available, and automatically
+    falls back to gTTS (MP3) on Linux / Streamlit Cloud servers.
     """
     clean_text = (
         text.replace("**", "")
@@ -33,38 +44,44 @@ def generate_pyttsx3_wav(text: str, rate: int = 175) -> bytes:
         .replace("₹", "Rupees ")
     )
 
-    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".wav")
-    os.close(tmp_fd)
+    if HAS_PYTTSX3:
+        tmp_fd, tmp_path = tempfile.mkstemp(suffix=".wav")
+        os.close(tmp_fd)
+        try:
+            engine = pyttsx3.init()
+            engine.setProperty("rate", rate)
+            engine.setProperty("volume", 1.0)
+            for v in engine.getProperty("voices"):
+                if any(k in v.name.lower() for k in ["heera", "ravi", "india", "zira"]):
+                    engine.setProperty("voice", v.id)
+                    break
+            engine.save_to_file(clean_text, tmp_path)
+            engine.runAndWait()
+            engine.stop()
+            with open(tmp_path, "rb") as f:
+                return f.read(), "audio/wav"
+        except Exception:
+            pass
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
-    try:
-        engine = pyttsx3.init()
-        engine.setProperty("rate", rate)
-        engine.setProperty("volume", 1.0)
+    if HAS_GTTS:
+        tts = gTTS(text=clean_text, lang=tts_lang, slow=False)
+        mp3_fp = io.BytesIO()
+        tts.write_to_fp(mp3_fp)
+        mp3_fp.seek(0)
+        return mp3_fp.read(), "audio/mp3"
 
-        # Prefer an Indian English or female voice if installed on Windows
-        voices = engine.getProperty("voices")
-        for v in voices:
-            if any(k in v.name.lower() for k in ["heera", "ravi", "india", "zira"]):
-                engine.setProperty("voice", v.id)
-                break
-
-        engine.save_to_file(clean_text, tmp_path)
-        engine.runAndWait()
-        engine.stop()
-
-        with open(tmp_path, "rb") as f:
-            return f.read()
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    raise RuntimeError("No TTS engine available. Install pyttsx3 or gTTS.")
 
 
 def render_ask_my_money(tx_df, sub_df):
     lang = st.session_state.get("language", "English")
-    stt_lang = LANG_CODES.get(lang, "en-IN")
+    stt_lang, tts_lang = LANG_CODES.get(lang, ("en-IN", "en"))
 
     st.markdown("## 🎙️ Ask My Money — Live Voice Finance Studio")
-    st.caption(f"Speak into your microphone in **{lang}** ({stt_lang}) with offline **pyttsx3** voice responses.")
+    st.caption(f"Speak into your microphone in **{lang}** ({stt_lang}) or type your question below.")
 
     if "vv_chat_history" not in st.session_state:
         st.session_state["vv_chat_history"] = [
@@ -79,7 +96,6 @@ def render_ask_my_money(tx_df, sub_df):
     if "recognized_transcript" not in st.session_state:
         st.session_state["recognized_transcript"] = ""
 
-    # Handle incoming quick query from Dashboard
     pending = st.session_state.pop("pending_voice_query", None)
     if pending:
         res = answer_financial_query(pending, tx_df, sub_df, lang)
@@ -91,7 +107,6 @@ def render_ask_my_money(tx_df, sub_df):
             "label": res["highlight_label"],
         })
 
-    # Real Browser Microphone Recorder
     st.markdown("### 🎤 Record Your Voice Question")
     audio_file = st.audio_input(f"Click the mic icon to record ({lang})", key="live_mic_recorder")
 
@@ -110,7 +125,6 @@ def render_ask_my_money(tx_df, sub_df):
                 except sr.RequestError as e:
                     st.error(f"Speech recognition service error: {e}")
 
-    # Editable Recognized Text + Send Button
     edit_col, send_col = st.columns([4, 1])
     with edit_col:
         edited_query = st.text_input(
@@ -152,14 +166,13 @@ def render_ask_my_money(tx_df, sub_df):
             </div>
             """, unsafe_allow_html=True)
 
-            # Offline pyttsx3 WAV Playback
             if st.button("🔊 Listen to Answer", key=f"tts_btn_{idx}"):
-                with st.spinner("Synthesizing offline voice response..."):
+                with st.spinner("Generating voice response..."):
                     try:
-                        wav_bytes = generate_pyttsx3_wav(msg["text"])
-                        st.audio(wav_bytes, format="audio/wav", autoplay=True)
+                        audio_bytes, audio_fmt = generate_tts_audio(msg["text"], tts_lang)
+                        st.audio(audio_bytes, format=audio_fmt, autoplay=True)
                     except Exception as e:
-                        st.error(f"pyttsx3 audio error: {e}")
+                        st.error(f"Audio playback error: {e}")
 
     follow_up = st.chat_input("Ask a follow-up question...")
     if follow_up:
